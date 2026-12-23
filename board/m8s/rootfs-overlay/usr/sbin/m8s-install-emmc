@@ -1,0 +1,93 @@
+#!/bin/sh
+# Installe le systeme de la SD sur l'eMMC de la M8S Pro+ (outils BusyBox uniquement).
+#   m8s-install-emmc          -> verifications + plan (n'ecrit rien)
+#   m8s-install-emmc --yes    -> installation
+# Conserve : bootloader (0-4 Mio), reserved (cles, MAC), env du U-Boot d'origine, rsv/tee/crypt/misc.
+# Ecrit    : MBR (secteur 0, vide a l'origine), U-Boot mainline brut a 0x28400000 (ex-"logo"),
+#            p1 FAT32 M8SBOOT (1024-1280 Mio), p2 ext4 M8SDATA (1280 Mio -> fin),
+#            met a zero recovery, boot, cache et system (l'ancien Android) ; data est
+#            ecrase/discard par mkfs.ext4.
+set -e
+UBOOT_OFF=$((0x28400000))
+die() { echo "ERREUR : $*" >&2; exit 1; }
+say() { echo ">>> $*"; }
+le32() { v=$1; printf "\\$(printf %o $((v&255)))\\$(printf %o $(((v>>8)&255)))\\$(printf %o $(((v>>16)&255)))\\$(printf %o $(((v>>24)&255)))"; }
+
+EMMC=""; for b in /dev/mmcblk[0-9]boot0; do [ -b "$b" ] && EMMC=${b%boot0}; done
+[ -b "$EMMC" ] || die "eMMC introuvable"
+N=${EMMC#/dev/}; TOT=$(cat /sys/block/$N/size)
+[ $TOT -gt 16777216 ] || die "taille eMMC inattendue ($TOT secteurs)"
+SD=""; for d in /dev/mmcblk[0-9]; do [ -b ${d}boot0 ] || { [ -b ${d}p1 ] && SD=${d}p1; }; done
+[ -n "$SD" ] || die "carte SD introuvable (il faut demarrer depuis la SD)"
+grep -q "^${EMMC}p" /proc/mounts && die "une partition de l'eMMC est montee, demontez-la"
+SRC=$(grep "^$SD " /proc/mounts | cut -d' ' -f2 | head -1)
+if [ -z "$SRC" ]; then mkdir -p /tmp/sdsrc; mount "$SD" /tmp/sdsrc; SRC=/tmp/sdsrc; fi
+for f in Image meson-gxl-s905x-p212.dtb rootfs.cpio.gz u-boot.ext extlinux/extlinux.conf; do
+	[ -f "$SRC/$f" ] || die "fichier manquant sur la SD : $f"
+done
+UBSZ=$(wc -c < "$SRC/u-boot.ext"); [ $UBSZ -lt $((0x600*512)) ] || die "u-boot.ext trop gros"
+S0=$(dd if=$EMMC bs=512 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n' | cut -c1-888)
+echo "$EMMC 0x27400000 0x10000" > /etc/fw_env.config
+ENVERR=$(fw_printenv bootcmd 2>&1 >/dev/null || true)
+CUR=$(fw_printenv -n bootcmd 2>/dev/null) || die "lecture de l'env U-Boot impossible"
+[ -z "$ENVERR" ] || die "env U-Boot illisible : $ENVERR"
+NEWCMD='if mmcinfo; then if fatload mmc 0 0x1000000 u-boot.ext; then go 0x1000000; fi; fi; mmc dev 1; mmc read 0x1000000 0x142000 0x600; go 0x1000000'
+P1=2097152; P1S=524288; P2=$((P1+P1S)); P2S=$((TOT-P2))
+
+echo "eMMC       : $EMMC ($((TOT/2048)) Mio)"
+echo "SD source  : $SD monte sur $SRC"
+echo "secteur 0  : $( [ -z "$(echo $S0 | tr -d 0)" ] && echo 'vide (444 premiers octets)' || echo 'NON VIDE (sera conserve)')"
+echo "p1 FAT32   : secteurs $P1 + $P1S ; p2 ext4 : $P2 + $P2S"
+echo "bootcmd actuel  : $CUR"
+echo "bootcmd nouveau : $NEWCMD"
+if [ "$1" != "--yes" ]; then echo; echo "Verifications OK. Rien n'a ete ecrit. Relancer avec --yes pour installer."; exit 0; fi
+
+say "sauvegarde du secteur 0 et de l'env -> $SRC/m8s_backup_install/"
+mkdir -p "$SRC/m8s_backup_install"
+dd if=$EMMC of="$SRC/m8s_backup_install/sector0.bin" bs=512 count=1 2>/dev/null
+dd if=$EMMC of="$SRC/m8s_backup_install/env.bin" bs=65536 skip=$((0x27400000/65536)) count=1 2>/dev/null
+sync
+
+say "mise a zero de l'ancien Android (recovery, boot, cache, system : ~2,6 Go)"
+for r in 0x2AC00000:0x2000000 0x34400000:0x2000000 0x06C00000:0x20000000 0x36C00000:0x80000000; do
+	o=$((${r%:*})); l=$((${r#*:}))
+	dd if=/dev/zero of=$EMMC bs=1048576 seek=$((o/1048576)) count=$((l/1048576)) conv=notrunc,fsync 2>/dev/null
+	echo "    $(printf 0x%08X $o) : $((l/1048576)) Mio"
+done
+
+say "table de partitions MBR"
+{ printf '\200\376\377\377\014\376\377\377'; le32 $P1; le32 $P1S
+  printf '\000\376\377\377\203\376\377\377'; le32 $P2; le32 $P2S
+  dd if=/dev/zero bs=32 count=1 2>/dev/null; printf '\125\252'; } > /tmp/m8s-pt.bin
+[ $(wc -c < /tmp/m8s-pt.bin) -eq 66 ] || die "table MBR mal formee"
+dd if=/tmp/m8s-pt.bin of=$EMMC bs=1 seek=446 conv=notrunc,fsync 2>/dev/null
+sync; hdparm -z $EMMC >/dev/null; sleep 2
+[ -b ${EMMC}p1 ] && [ -b ${EMMC}p2 ] || die "partitions non vues par le noyau"
+
+say "formatage"
+mkfs.vfat -F 32 -n M8SBOOT ${EMMC}p1 >/dev/null
+mkfs.ext4 -F -q -L M8SDATA ${EMMC}p2
+
+say "copie du systeme (p1)"
+mkdir -p /tmp/eboot /tmp/edata
+mount ${EMMC}p1 /tmp/eboot
+cp "$SRC/Image" "$SRC/meson-gxl-s905x-p212.dtb" "$SRC/rootfs.cpio.gz" "$SRC/u-boot.ext" /tmp/eboot/
+mkdir -p /tmp/eboot/extlinux; cp "$SRC/extlinux/extlinux.conf" /tmp/eboot/extlinux/
+sync; umount /tmp/eboot
+
+say "copie des ROMs et de la config RetroArch (p2)"
+mount ${EMMC}p2 /tmp/edata
+for d in roms retroarch; do [ -d "$SRC/$d" ] && cp -a "$SRC/$d" /tmp/edata/; done
+[ -f /tmp/edata/retroarch/retroarch.cfg ] && sed -i 's|"/media/sd/|"/media/data/|g' /tmp/edata/retroarch/retroarch.cfg
+sync; umount /tmp/edata
+
+say "U-Boot mainline en copie brute a 0x28400000"
+dd if="$SRC/u-boot.ext" of=$EMMC bs=512 seek=$((UBOOT_OFF/512)) conv=notrunc,fsync 2>/dev/null
+dd if=$EMMC bs=512 skip=$((UBOOT_OFF/512)) count=$(( (UBSZ+511)/512 )) 2>/dev/null | head -c $UBSZ | cmp - "$SRC/u-boot.ext" \
+	|| die "verification de U-Boot sur l'eMMC echouee (bootcmd non modifie)"
+
+say "bootcmd du U-Boot d'origine"
+fw_setenv bootcmd "$NEWCMD"
+[ "$(fw_printenv -n bootcmd)" = "$NEWCMD" ] || die "ecriture de bootcmd non verifiee"
+sync
+echo; say "Installation terminee. Avec la SD : demarrage sur la SD. Sans la SD : demarrage sur l'eMMC."

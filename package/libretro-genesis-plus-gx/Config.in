@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_GENESIS_PLUS_GX
+	bool "libretro-genesis-plus-gx"
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  Coeur libretro Genesis-Plus-GX pour RetroArch.

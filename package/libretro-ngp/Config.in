@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_NGP
+	bool "libretro-ngp"
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  Coeur libretro beetle-ngp-libretro pour RetroArch.

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Routage du son S905X : flux I2S -> HDMI + sortie analogique (codec T9015)
+[ "$1" = start ] || exit 0
+amixer -q -c 0 sset 'AIU HDMI CTRL SRC' 'I2S' 2>/dev/null
+amixer -q -c 0 sset 'AIU ACODEC SRC' 'I2S' 2>/dev/null
+amixer -q -c 0 sset 'AIU ACODEC OUT EN' on 2>/dev/null
+amixer -q -c 0 sset 'ACODEC' 85% 2>/dev/null
+exit 0

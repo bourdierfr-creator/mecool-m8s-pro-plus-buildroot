@@ -1,0 +1,4 @@
+config BR2_PACKAGE_RETROARCH_JOYPAD_AUTOCONFIG
+	bool "retroarch-joypad-autoconfig"
+	help
+	  Profils de manettes (udev) pour la configuration automatique.

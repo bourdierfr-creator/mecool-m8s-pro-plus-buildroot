@@ -1,0 +1,39 @@
+#!/bin/sh
+# Donnees (ROMs, config, sauvegardes) dans /media/data :
+#   - partition ext4 "M8SDATA" de l'eMMC si elle existe
+#   - sinon la premiere partition de la carte SD
+# La SD est aussi montee sur /media/sd quand on demarre depuis l'eMMC.
+DATA=/media/data
+RA=$DATA/retroarch
+sd_dev() { for d in /dev/mmcblk[0-9]; do [ -b ${d}boot0 ] || { [ -b ${d}p1 ] && echo ${d}p1; }; done | head -1; }
+case "$1" in
+start)
+	mkdir -p $DATA /media/sd
+	for i in 1 2 3 4 5; do [ -n "$(sd_dev)" ] || [ -n "$(blkid | grep 'LABEL="M8SDATA"' | cut -d: -f1 | head -1)" ] && break; sleep 1; done
+	EDATA=$(blkid | grep 'LABEL="M8SDATA"' | cut -d: -f1 | head -1)
+	SD=$(sd_dev)
+	if [ -n "$EDATA" ]; then
+		mountpoint -q $DATA || mount -o noatime "$EDATA" $DATA
+		[ -n "$SD" ] && { mountpoint -q /media/sd || mount -o rw,noatime "$SD" /media/sd; }
+	elif [ -n "$SD" ]; then
+		mountpoint -q $DATA || mount -o rw,noatime "$SD" $DATA
+	fi
+	mountpoint -q $DATA || echo "S99retroarch: aucune partition de donnees"
+	mkdir -p $RA/saves $RA/states $RA/system $RA/screenshots $DATA/roms
+	[ -f $RA/retroarch.cfg ] || cp /etc/retroarch.cfg.default $RA/retroarch.cfg
+	# migration des anciennes configs (chemins /media/sd -> /media/data)
+	sed -i 's|"/media/sd/|"/media/data/|g' $RA/retroarch.cfg
+	rm -f /tmp/stop-retroarch
+	( while [ ! -f /tmp/stop-retroarch ]; do
+		HOME=/root retroarch -c $RA/retroarch.cfg > /tmp/retroarch.log 2>&1
+		sleep 2
+	  done ) &
+	echo "RetroArch lance (donnees : $DATA, log : /tmp/retroarch.log)"
+	;;
+stop)
+	touch /tmp/stop-retroarch
+	killall retroarch 2>/dev/null
+	sleep 1; sync
+	;;
+restart) $0 stop; sleep 1; $0 start ;;
+esac

@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_WSWAN
+	bool "libretro-wswan"
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  Coeur libretro beetle-wswan-libretro pour RetroArch.

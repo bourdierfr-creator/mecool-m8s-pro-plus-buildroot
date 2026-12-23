@@ -1,0 +1,5 @@
+config BR2_PACKAGE_LIBRETRO_PCE_FAST
+	bool "libretro-pce-fast"
+	depends on BR2_INSTALL_LIBSTDCPP
+	help
+	  Coeur libretro beetle-pce-fast-libretro pour RetroArch.
